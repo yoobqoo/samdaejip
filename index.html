@@ -673,6 +673,13 @@ function setupDeepLinks(){
 }
 function naverSoon(){ toast("네이버 로그인은 준비 중이에요"); }
 function loginGuest(){ guest=true; LS.set("sdj_guest","1"); render(); }
+async function loginEmail(){
+  const e=document.getElementById('le_email'), p=document.getElementById('le_pw');
+  const email=e?e.value.trim():'', pw=p?p.value:'';
+  if(!email||!pw){ toast("이메일과 비밀번호를 입력하세요"); return; }
+  try{ const {error}=await db.auth.signInWithPassword({email,password:pw}); if(error) throw error; /* onAuthStateChange가 반영 */ }
+  catch(err){ console.error(err); toast("로그인 실패 — 이메일/비밀번호를 확인하세요"); }
+}
 function loginMock(p){ return p==="kakao"?loginKakao():p==="naver"?naverSoon():loginGuest(); }
 async function logout(){ guest=false; LS.del("sdj_guest"); try{ await db.auth.signOut(); }catch(e){} session=null; myVotes={}; toast("로그아웃됐어요"); render(); }
 function viewMe(){ return currentUser()? meIn(): meOut(); }
@@ -691,6 +698,14 @@ function meOut(){
     <div style="display:flex;align-items:center;gap:10px;margin:20px 0">
       <div style="flex:1;height:1px;background:rgba(10,10,10,.12)"></div><div style="font:500 11px/1 Pretendard;color:rgba(10,10,10,.35)">또는</div><div style="flex:1;height:1px;background:rgba(10,10,10,.12)"></div></div>
     <button onclick="loginMock('guest')" style="width:100%;cursor:pointer;border:1px solid rgba(10,10,10,.14);background:transparent;color:#0a0a0a;font:700 13px/1 Pretendard;padding:15px;border-radius:99px">둘러보기로 계속</button>
+    <details style="margin-top:16px">
+      <summary style="cursor:pointer;list-style:none;font:600 12px/1 Pretendard;color:rgba(10,10,10,.5);text-align:center;padding:6px">이메일로 로그인</summary>
+      <div style="display:flex;flex-direction:column;gap:8px;margin-top:10px">
+        <input id="le_email" type="email" autocomplete="username" placeholder="이메일" style="width:100%;background:rgba(10,10,10,.05);border:none;border-radius:12px;padding:13px 14px;font:500 13px/1.3 Pretendard;color:#0a0a0a;outline:none">
+        <input id="le_pw" type="password" autocomplete="current-password" placeholder="비밀번호" style="width:100%;background:rgba(10,10,10,.05);border:none;border-radius:12px;padding:13px 14px;font:500 13px/1.3 Pretendard;color:#0a0a0a;outline:none">
+        <button onclick="loginEmail()" style="width:100%;cursor:pointer;border:none;background:#0a0a0a;color:#fff;font:700 13px/1 Pretendard;padding:14px;border-radius:12px">로그인</button>
+      </div>
+    </details>
     <div style="font:500 10.5px/1.7 Pretendard;color:rgba(10,10,10,.38);text-align:center;margin-top:18px">가입 시 이용약관 및 개인정보처리방침에 동의하게 됩니다.<br>1계정 1표 원칙을 위해 소셜 계정 인증이 필요합니다.</div>
   </div>`;
 }
