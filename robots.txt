@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://samdaejip.vercel.app/sitemap.xml
