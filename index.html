@@ -788,6 +788,37 @@ async function initAds(){
 load();
 initAds();
 setupDeepLinks();
+
+/* ===== PWA 설치(홈 화면에 추가) ===== */
+if('serviceWorker' in navigator){ try{ navigator.serviceWorker.register('sw.js').catch(()=>{}); }catch(e){} }
+let deferredPrompt=null;
+const isStandalone=()=>{ try{ return matchMedia('(display-mode: standalone)').matches || window.navigator.standalone===true; }catch(e){ return false; } };
+const isIOS=()=>/iphone|ipad|ipod/i.test(navigator.userAgent||"");
+const pwaDismissed=()=>LS.get("sdj_pwa_x")==="1";
+window.addEventListener('beforeinstallprompt', (e)=>{ e.preventDefault(); deferredPrompt=e; maybeShowInstall(); });
+window.addEventListener('appinstalled', ()=>{ deferredPrompt=null; hideInstallBanner(); });
+function maybeShowInstall(){
+  if(isNativeApp()||isStandalone()||pwaDismissed()) return;   // 이미 설치됐거나 네이티브앱/닫음
+  if(deferredPrompt || (isIOS() && /safari/i.test(navigator.userAgent||"") && !/crios|fxios/i.test(navigator.userAgent||""))) showInstallBanner();
+}
+function showInstallBanner(){
+  if(document.getElementById('pwaBanner')) return;
+  const b=document.createElement('div'); b.id='pwaBanner';
+  b.style.cssText="position:fixed;left:50%;bottom:74px;transform:translateX(-50%);z-index:110;max-width:400px;width:calc(100% - 28px);display:flex;align-items:center;gap:10px;background:#0a0a0a;color:#fff;border-radius:16px;padding:11px 12px 11px 14px;box-shadow:0 8px 24px rgba(0,0,0,.28)";
+  b.innerHTML="<img src='logo.png' width='30' height='30' style='width:30px;height:30px;border-radius:8px;flex:none'>"+
+    "<div style='flex:1;min-width:0;line-height:1.3'><div style=\"font:700 12.5px Pretendard\">홈 화면에 삼대집 추가</div><div style='font:500 11px Pretendard;color:rgba(255,255,255,.55)'>앱처럼 전체화면으로 실행돼요</div></div>"+
+    "<button onclick='pwaInstall()' style='flex:none;background:#f53d0c;color:#fff;border:none;border-radius:9px;padding:9px 13px;font:700 12px Pretendard;cursor:pointer'>추가</button>"+
+    "<button onclick='pwaClose()' aria-label='닫기' style='flex:none;background:none;border:none;color:rgba(255,255,255,.5);font:400 20px/1 Pretendard;cursor:pointer;padding:0 2px'>×</button>";
+  document.body.appendChild(b);
+}
+function hideInstallBanner(){ const b=document.getElementById('pwaBanner'); if(b) b.remove(); }
+function pwaClose(){ LS.set("sdj_pwa_x","1"); hideInstallBanner(); }
+async function pwaInstall(){
+  if(deferredPrompt){ deferredPrompt.prompt(); try{ await deferredPrompt.userChoice; }catch(e){} deferredPrompt=null; hideInstallBanner(); }
+  else if(isIOS()){ hideInstallBanner(); alert('설치 방법:\n① 하단 공유 버튼(↑) 누르기\n② "홈 화면에 추가" 선택'); }
+  else { toast('브라우저 메뉴에서 "홈 화면에 추가"를 선택하세요'); }
+}
+setTimeout(maybeShowInstall, 2500);   // iOS 등 beforeinstallprompt 없는 환경 대비
 </script>
 </body>
 </html>
