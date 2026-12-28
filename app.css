@@ -1,0 +1,43 @@
+  @import url('https://cdn.jsdelivr.net/gh/orioncactus/pretendard@latest/dist/web/static/pretendard.css');
+  *{ margin:0; padding:0; box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html,body{ height:100%; }
+  body{ font-family:Pretendard,system-ui,sans-serif; background:#0a0a0a; color:#0a0a0a;
+    display:flex; justify-content:center; overscroll-behavior:none; }
+  #app{ width:100%; max-width:440px; min-height:100vh; position:relative; overflow-x:hidden;
+    background:#f3f1ec; display:flex; flex-direction:column; zoom:1.2; }
+  button{ font-family:inherit; }
+  ::-webkit-scrollbar{ display:none; }
+  @keyframes b3in{ from{opacity:0; transform:translateY(8px);} to{opacity:1; transform:none;} }
+  @keyframes b3slide{ from{opacity:0; transform:translateX(14px);} to{opacity:1; transform:none;} }
+  @keyframes b3pop{ 0%{transform:scale(1.5);opacity:0;} 60%{transform:scale(.94);} 100%{transform:scale(1);opacity:1;} }
+  @font-face{ font-family:'SlowGothic'; src:url('https://cdn.jsdelivr.net/gh/projectnoonnu/noonfonts_2304-01@1.0/neurimboGothicRegular.woff2') format('woff2'); font-weight:normal; font-display:swap; }
+  .dp{ font-family:'Pretendard',sans-serif !important; }
+  @keyframes coinDrop{ 0%{opacity:0;transform:translateY(-74px) scale(1.7) rotate(-12deg);} 55%{opacity:1;transform:translateY(0) scale(.9) rotate(4deg);} 74%{transform:scale(1.06) rotate(-2deg);} 100%{transform:scale(1) rotate(0);} }
+  @keyframes coinEnter{ 0%{opacity:0;transform:translateY(-70px) scale(1.55);} 16%{opacity:1;} 100%{opacity:1;transform:translateY(0) scale(1);} }
+  @keyframes coinBob2{ 0%,100%{transform:translateY(0);} 50%{transform:translateY(-7px);} }
+  /* 가로 플립: scaleX 0 지점에서 앞/뒷면 교차 — 빠른 플립 여러 번 → 마지막에 뒷면 천천히 노출 → 앞면 안착 */
+  @keyframes coinFlipX{ 0%{transform:scaleX(1);}9%{transform:scaleX(.05);}13.5%{transform:scaleX(1);}18%{transform:scaleX(.05);}22.5%{transform:scaleX(1);}27%{transform:scaleX(.05);}32%{transform:scaleX(1);}37%{transform:scaleX(.05);}43%{transform:scaleX(1);}50%{transform:scaleX(.05);}61%{transform:scaleX(1);}73%{transform:scaleX(1);}81%{transform:scaleX(.05);}100%{transform:scaleX(1);} }
+  @keyframes opaFront{ 0%,8%{opacity:1;}10%,17%{opacity:0;}19%,26%{opacity:1;}28%,36%{opacity:0;}38%,49%{opacity:1;}51%,80%{opacity:0;}82%,100%{opacity:1;} }
+  @keyframes opaBack{ 0%,8%{opacity:0;}10%,17%{opacity:1;}19%,26%{opacity:0;}28%,36%{opacity:1;}38%,49%{opacity:0;}51%,80%{opacity:1;}82%,100%{opacity:0;} }
+  @keyframes sparkle{ 0%{opacity:0;transform:scale(.3) rotate(0deg);} 40%{opacity:1;} 100%{opacity:0;transform:scale(1.1) rotate(45deg);} }
+  @keyframes shockR{ 0%{opacity:.5;transform:scale(.25);} 100%{opacity:0;transform:scale(2.6);} }
+  @keyframes cardShake{ 0%,100%{transform:translate(0,0);} 25%{transform:translate(-5px,2px);} 50%{transform:translate(5px,-2px);} 75%{transform:translate(-3px,1px);} }
+  @keyframes shineSweep{ 0%{transform:translateX(-170%) skewX(-18deg);opacity:0;} 25%{opacity:.95;} 70%{opacity:.95;} 100%{transform:translateX(230%) skewX(-18deg);opacity:0;} }
+  @keyframes txtUp{ 0%{opacity:0;transform:translateY(10px);} 100%{opacity:1;transform:none;} }
+  @keyframes splashPulse{ 0%,100%{transform:scale(1);opacity:.95} 50%{transform:scale(1.09);opacity:1} }
+  #splash{ position:fixed; inset:0; z-index:300; background:#f53d0c; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:20px; transition:opacity .5s ease; }
+  .vbtn{ border:none; cursor:pointer; border-radius:12px; font-family:'Pretendard',sans-serif; font-weight:700; background:#f53d0c; color:#fff; box-shadow:0 3px 0 #b82c00; transition:transform .07s ease, box-shadow .07s ease; }
+  .vbtn:active{ transform:translateY(3px); box-shadow:0 0 0 #b82c00; }
+  .vbtn.on{ background:#d63400; color:#fff; box-shadow:inset 0 3px 6px rgba(0,0,0,.28); }
+  @keyframes votePop{ 0%{transform:scale(1)} 22%{transform:scale(.9)} 52%{transform:scale(1.09)} 76%{transform:scale(.98)} 100%{transform:scale(1)} }
+  @keyframes voteFlash{ 0%{box-shadow:0 0 0 0 rgba(245,61,12,.55)} 100%{box-shadow:0 0 0 14px rgba(245,61,12,0)} }
+  .vbtn.pop{ animation:votePop .4s cubic-bezier(.3,1.4,.5,1); }
+  .vbtn.pop::after{ content:""; position:absolute; inset:0; border-radius:inherit; animation:voteFlash .5s ease-out; pointer-events:none; }
+  .vbtn{ position:relative; }
+  #toast{ position:fixed; left:50%; bottom:96px; transform:translate(-50%,20px); opacity:0; transition:.28s;
+    background:#0a0a0a; color:#fff; font:600 12.5px/1.4 inherit; padding:11px 18px; border-radius:99px; z-index:120; white-space:nowrap; pointer-events:none; max-width:90%; }
+  #toast.show{ opacity:1; transform:translate(-50%,0); }
+  @keyframes certGlow{ 0%,100%{box-shadow:0 0 0 2px #f53d0c,0 0 13px 1px rgba(245,61,12,.45);} 50%{box-shadow:0 0 0 2px #f53d0c,0 0 22px 5px rgba(245,61,12,.8);} }
+  /* 네이티브 앱에서 AdMob 배너(≈50px) 공간 확보: 하단 네비를 올리고 콘텐츠 하단 여백 추가 */
+  body.native-ads nav{ bottom:54px !important; }
+  body.native-ads #app{ padding-bottom:54px; }
