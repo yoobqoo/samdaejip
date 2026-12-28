@@ -116,7 +116,7 @@ const db = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 const LS={get:k=>{try{return localStorage.getItem(k);}catch(e){return null;}},set:(k,v)=>{try{localStorage.setItem(k,v);}catch(e){}},del:k=>{try{localStorage.removeItem(k);}catch(e){}}};
 
 /* ===== 상태 ===== */
-const state={ screen:"home", region:null, curListId:null, lists:{}, order:[], regions:[], votes:{}, loaded:false, stamp:false, certRegion:"전체", expanded:{}, comments:{}, myLikes:{} };
+const state={ screen:"home", region:null, curListId:null, lists:{}, order:[], regions:[], votes:{}, loaded:false, stamp:false, certRegion:"전체", expanded:{}, comments:{}, commentErr:{}, myLikes:{} };
 let myVotes={}; // { listId: [candId,...] } — 카테고리당 최대 3곳, 로그인 시 서버(user_votes)에서 로드
 let myLockAt={}; // { candId: 투표시각(ms) } — 7일 변경 잠금 계산용
 const MAX_PICKS=3;
@@ -132,7 +132,15 @@ function currentUser(){
   if(guest) return {provider:"guest", name:"게스트", guest:true};
   return null;
 }
-async function loadMyVotes(){ myVotes={}; myLockAt={}; if(!session) return; try{ const {data}=await db.from("user_votes").select("list_id,candidate_id,updated_at"); (data||[]).forEach(r=>{ (myVotes[r.list_id]=myVotes[r.list_id]||[]).push(r.candidate_id); if(r.updated_at) myLockAt[r.candidate_id]=new Date(r.updated_at).getTime(); }); }catch(e){ console.warn(e); } }
+async function loadMyVotes(){
+  if(!session){ myVotes={}; myLockAt={}; return; }
+  try{
+    const {data,error}=await db.from("user_votes").select("list_id,candidate_id,updated_at"); if(error) throw error;
+    const mv={}, ml={};
+    (data||[]).forEach(r=>{ (mv[r.list_id]=mv[r.list_id]||[]).push(r.candidate_id); if(r.updated_at) ml[r.candidate_id]=new Date(r.updated_at).getTime(); });
+    myVotes=mv; myLockAt=ml;
+  }catch(e){ console.warn("[삼대집] 내 표 로드 실패:", e.message); }   // 실패 시 기존 값 유지
+}
 function photos(){ try{ return JSON.parse(LS.get("sdj_photos")||"{}"); }catch(e){ return {}; } }
 function setPhotos(o){ LS.set("sdj_photos", JSON.stringify(o)); }
 function isCertified(id){ return !!photos()[id]; }
@@ -158,7 +166,7 @@ function buildLists(rows){
 
 /* ===== 로드 ===== */
 async function fetchSheet(){ const res=await fetch(SHEET_CSV); if(!res.ok) throw new Error("sheet "+res.status); return parseCSV(await res.text()); }
-async function fetchVotes(){ const {data,error}=await db.from("vote_counts").select("id,count"); const m={}; if(!error&&data) data.forEach(r=>m[r.id]=r.count); return m; }
+async function fetchVotes(){ const {data,error}=await db.from("vote_counts").select("id,count"); if(error) throw error; const m={}; (data||[]).forEach(r=>m[r.id]=r.count); return m; }
 const FALLBACK_CSV=`list,region,category,id,name,district,blurb,signature,order
 서울 3대 평냉,서울,평양냉면,uraeok,우래옥,중구 주교동,묵직한 육수의 교과서,불고기 백반,1
 서울 3대 평냉,서울,평양냉면,eulmil,을밀대,마포구 염리동,진한 살얼음 육수,제육,2
@@ -170,11 +178,11 @@ const FALLBACK_CSV=`list,region,category,id,name,district,blurb,signature,order
 서울 3대 평냉,서울,평양냉면,jungin,정인면옥,중구 주교동,가성비 노포,만두,8`;
 async function load(){
   try{ const {data}=await db.auth.getSession(); session=data.session||null; }catch(e){}
-  db.auth.onAuthStateChange(async (_e,s)=>{ session=s; await loadMyVotes(); render(); });
+  db.auth.onAuthStateChange((_e,s)=>{ session=s; setTimeout(async ()=>{ await loadMyVotes(); render(); },0); });  // 콜백 안에서 db 호출을 기다리면 인증 잠금과 교착될 수 있음
   let rows;
   try{ rows=await fetchSheet(); }
   catch(e){ console.warn("[삼대집] 시트 로드 실패 → 내장 데이터 사용 (배포 시 라이브 시트):", e.message); rows=parseCSV(FALLBACK_CSV); }
-  let votes={}; try{ votes=await fetchVotes(); }catch(e){ console.warn("[삼대집] 표 로드 실패:", e.message); }
+  let votes={}; try{ votes=await fetchVotes(); }catch(e){ console.warn("[삼대집] 표 로드 실패:", e.message); toast("서버 연결이 불안정해요. 표 수가 정확하지 않을 수 있어요"); }
   await loadMyVotes();
   const b=buildLists(rows); state.lists=b.lists; state.order=b.order; state.regions=b.regions; state.votes=votes;
   if(!state.region) state.region=b.regions[0]||null;
@@ -209,13 +217,22 @@ async function castVote(listId,id){
     if(picks.length>=MAX_PICKS){ toast("최대 3곳까지 선택할 수 있어요"); return; }
     if(!confirm("이 집에 투표하면 "+LOCK_DAYS+"일 동안 표를 변경(취소)할 수 없어요.\n신중히 선택해주세요. 계속할까요?")) return;
   }
-  busy=true; const adding=!has;
+  busy=true; const adding=!has; const prev={votes:vote(id),lock:myLockAt[id]};   // 실패 시 되돌리기용
   if(has){ state.votes[id]=Math.max(0,vote(id)-1); myVotes[listId]=picks.filter(x=>x!==id); delete myLockAt[id]; }
   else{ state.votes[id]=vote(id)+1; myVotes[listId]=[...picks,id]; myLockAt[id]=Date.now(); }
   if(navigator.vibrate)navigator.vibrate(adding?[8,26,12]:16);
   render();                       // animEnter=false → 화면 깜빡임 없음
   if(adding) popVote(id);         // 방금 누른 버튼만 팝
-  try{ const {data}=await db.rpc("toggle_vote",{p_list:listId,p_candidate:id}); if(data&&data.status==="locked"){ toast("투표 후 "+LOCK_DAYS+"일간 변경할 수 없어요"); await refreshAll(); busy=false; return; } }catch(e){ console.error(e); toast("투표 실패 — 다시 시도"); }
+  let fail="";
+  try{
+    const {data,error}=await db.rpc("toggle_vote",{p_list:listId,p_candidate:id}); if(error) throw error;
+    if(data&&data.status==="locked") fail="투표 후 "+LOCK_DAYS+"일간 변경할 수 없어요";
+    else if(data&&data.status==="max") fail="최대 3곳까지 선택할 수 있어요";
+  }catch(e){ console.error(e); fail=(adding?"투표가":"취소가")+" 저장되지 않았어요. 잠시 후 다시 시도해주세요"; }
+  if(fail){
+    state.votes[id]=prev.votes; myVotes[listId]=picks; if(prev.lock) myLockAt[id]=prev.lock; else delete myLockAt[id];
+    render(); toast(fail); busy=false; await refreshAll(); return;
+  }
   busy=false;
   try{ state.votes=await fetchVotes(); }catch(e){}   // 서버 최신값 조용히 반영(재렌더 X → 애니메이션 안 끊김)
 }
@@ -269,25 +286,32 @@ function pickCertRegion(r){ state.certRegion=r; render(); }
 function toggleExpand(id){ state.expanded[id]=!state.expanded[id]; if(state.expanded[id]&&!state.comments[id]) loadComments(id); render(); }
 async function loadComments(spotId){
   try{
-    const {data}=await db.from("comments").select("id,nickname,text,likes,created_at").eq("spot_id",spotId).order("likes",{ascending:false}).order("created_at",{ascending:false}).limit(30);
-    state.comments[spotId]=data||[];
-    if(session){ const {data:ml}=await db.from("comment_likes").select("comment_id"); state.myLikes={}; (ml||[]).forEach(r=>state.myLikes[r.comment_id]=true); }
-  }catch(e){ console.warn(e); state.comments[spotId]=state.comments[spotId]||[]; }
+    const {data,error}=await db.from("comments").select("id,nickname,text,likes,created_at").eq("spot_id",spotId).order("likes",{ascending:false}).order("created_at",{ascending:false}).limit(30);
+    if(error) throw error;
+    state.comments[spotId]=data||[]; delete state.commentErr[spotId];
+    if(session){ const {data:ml,error:e2}=await db.from("comment_likes").select("comment_id"); if(!e2){ state.myLikes={}; (ml||[]).forEach(r=>state.myLikes[r.comment_id]=true); } }
+  }catch(e){ console.warn(e); state.commentErr[spotId]=true; }
   render();
 }
+let sendingComment=false;
 async function addComment(spotId){
   if(!session){ toast("카카오 로그인하고 한줄평 남겨요"); go("me"); return; }
-  const el=document.getElementById("ci_"+spotId); const t=el?el.value.trim():""; if(!t) return; el.value="";
-  try{ await db.rpc("add_comment",{p_spot:spotId,p_text:t,p_nick:(currentUser()||{}).name||"익명"}); }catch(e){ console.error(e); toast("등록 실패"); }
+  const el=document.getElementById("ci_"+spotId); const t=el?el.value.trim():""; if(!t||sendingComment) return;
+  sendingComment=true;
+  try{ const {error}=await db.rpc("add_comment",{p_spot:spotId,p_text:t,p_nick:(currentUser()||{}).name||"익명"}); if(error) throw error; }
+  catch(e){ console.error(e); toast("한줄평이 저장되지 않았어요. 잠시 후 다시 시도해주세요");
+    const cur=document.getElementById("ci_"+spotId); if(cur&&!cur.value) cur.value=t; return; }   // 쓴 글은 지우지 않음
+  finally{ sendingComment=false; }
   await loadComments(spotId);
 }
 async function likeComment(cid,spotId){
   if(!session){ toast("로그인하고 좋아요를 눌러요"); go("me"); return; }
-  try{ await db.rpc("toggle_comment_like",{c_id:cid}); }catch(e){ console.error(e); }
+  try{ const {error}=await db.rpc("toggle_comment_like",{c_id:cid}); if(error) throw error; }catch(e){ console.error(e); toast("좋아요가 저장되지 않았어요"); return; }
   await loadComments(spotId);
 }
 function commentsHtml(spotId){
   const list=state.comments[spotId];
+  if(!list&&state.commentErr[spotId]) return `<div style="font:500 11.5px/1.5 Pretendard;color:rgba(10,10,10,.35);padding:8px 2px">한줄평을 불러오지 못했어요. <button onclick="loadComments('${spotId}')" style="border:none;background:none;padding:0;font:700 11.5px/1.5 Pretendard;color:#f53d0c;cursor:pointer">다시 시도</button></div>`;
   if(!list) return `<div style="font:500 11.5px/1.5 Pretendard;color:rgba(10,10,10,.35);padding:6px 2px">불러오는 중…</div>`;
   if(list.length===0) return `<div style="font:500 11.5px/1.5 Pretendard;color:rgba(10,10,10,.35);padding:8px 2px">아직 한줄평이 없어요. 첫 한줄평을 남겨보세요 ✍️</div>`;
   return list.map(c=>{ const liked=!!state.myLikes[c.id];
@@ -313,7 +337,8 @@ const ea=(name,dur)=>animEnter?`animation:${name} ${dur} ease both`:"";
 function popVote(id){ requestAnimationFrame(()=>{ let b; try{ b=document.querySelector('[data-vote="'+CSS.escape(id)+'"]'); }catch(e){} if(b){ b.classList.remove("pop"); void b.offsetWidth; b.classList.add("pop"); } }); }
 function render(){
   const app=document.getElementById("app"); let html="";
-  if(state.screen==="home") html=viewHome();
+  if(!state.loaded&&state.screen!=="me") html=`<div style="min-height:80vh;display:flex;align-items:center;justify-content:center;font:600 13px/1.6 Pretendard;color:rgba(10,10,10,.4)">불러오는 중…</div>`;
+  else if(state.screen==="home") html=viewHome();
   else if(state.screen==="list") html=viewList();
   else if(state.screen==="cert") html=viewCert();
   else if(state.screen==="detail") html=viewDetail();
@@ -613,7 +638,9 @@ async function shareCert(){
   let blob;
   try{
     await ensureH2C();
-    const canvas=await html2canvas(el,{backgroundColor:'#ffffff',scale:2,useCORS:true,logging:false});
+    // #app의 zoom을 html2canvas가 글자 크기에 반영하지 못해 자간이 벌어짐 → 복제본은 zoom 없이 그리고 배율로 보정
+    const z=parseFloat(getComputedStyle(document.getElementById('app')).zoom)||1, w=el.offsetWidth;
+    const canvas=await html2canvas(el,{backgroundColor:'#ffffff',scale:2*z,useCORS:true,logging:false,onclone:(_d,c)=>{ const a=c.closest('#app'); a.style.zoom='1'; a.style.width=w+'px'; }});
     blob=await new Promise(r=>canvas.toBlob(r,'image/png',0.95));
   }catch(e){ console.error(e); toast('이미지 생성에 실패했어요'); sharing=false; return; }
   if(!blob){ toast('이미지 생성에 실패했어요'); sharing=false; return; }
