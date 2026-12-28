@@ -43,7 +43,9 @@
 <div id="toast"></div>
 <input type="file" id="picker" accept="image/*" hidden />
 
+<script>setTimeout(function(){var s=document.getElementById("splash");if(s)s.remove()},6000)</script><!-- 앱이 못 떠도 시작 화면에 갇히지 않게 -->
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script>window.supabase||document.write('<script src="https://unpkg.com/@supabase/supabase-js@2"><\/script>')</script><!-- 첫 번째 주소 실패 시 예비 -->
 <script src="app.js"></script>
 </body>
 </html>

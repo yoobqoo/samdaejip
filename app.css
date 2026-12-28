@@ -35,7 +35,7 @@
   .vbtn.pop::after{ content:""; position:absolute; inset:0; border-radius:inherit; animation:voteFlash .5s ease-out; pointer-events:none; }
   .vbtn{ position:relative; }
   #toast{ position:fixed; left:50%; bottom:96px; transform:translate(-50%,20px); opacity:0; transition:.28s;
-    background:#0a0a0a; color:#fff; font:600 12.5px/1.4 inherit; padding:11px 18px; border-radius:99px; z-index:120; white-space:nowrap; pointer-events:none; max-width:90%; }
+    background:#0a0a0a; color:#fff; font:600 12.5px/1.4 inherit; padding:11px 18px; border-radius:99px; z-index:120; width:max-content; max-width:88%; text-align:center; word-break:keep-all; pointer-events:none; }
   #toast.show{ opacity:1; transform:translate(-50%,0); }
   @keyframes certGlow{ 0%,100%{box-shadow:0 0 0 2px #f53d0c,0 0 13px 1px rgba(245,61,12,.45);} 50%{box-shadow:0 0 0 2px #f53d0c,0 0 22px 5px rgba(245,61,12,.8);} }
   /* 네이티브 앱에서 AdMob 배너(≈50px) 공간 확보: 하단 네비를 올리고 콘텐츠 하단 여백 추가 */

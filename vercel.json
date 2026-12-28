@@ -1,3 +1,5 @@
 {
-  "crons": [{ "path": "/api/ping", "schedule": "0 18 * * *" }]
+  "crons": [{ "path": "/api/ping", "schedule": "0 18 * * *" }],
+  "functions": { "api/pick.js": { "includeFiles": "index.html" } },
+  "rewrites": [{ "source": "/@:handle", "destination": "/api/pick?handle=:handle" }]
 }
