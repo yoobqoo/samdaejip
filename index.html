@@ -116,8 +116,10 @@ const BADGE_BACK="assets/badge-back.webp";
 const db = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 const LS={get:k=>{try{return localStorage.getItem(k);}catch(e){return null;}},set:(k,v)=>{try{localStorage.setItem(k,v);}catch(e){}},del:k=>{try{localStorage.removeItem(k);}catch(e){}}};
 
+const KAKAO_JS_KEY="e68a8c03892662422fdb6e65fab25bf4"; // 카카오맵 JavaScript 키(공개용, 콘솔에 등록된 도메인에서만 동작)
+
 /* ===== 상태 ===== */
-const state={ screen:"home", region:null, curListId:null, lists:{}, order:[], regions:[], votes:{}, loaded:false, stamp:false, certRegion:"전체", expanded:{}, comments:{}, commentErr:{}, myLikes:{} };
+const state={ screen:"home", region:null, curListId:null, lists:{}, order:[], regions:[], votes:{}, loaded:false, stamp:false, certRegion:"전체", expanded:{}, comments:{}, commentErr:{}, myLikes:{}, places:{}, mapOpen:{} };
 let myVotes={}; // { listId: [candId,...] } — 카테고리당 최대 3곳, 로그인 시 서버(user_votes)에서 로드
 let myLockAt={}; // { candId: 투표시각(ms) } — 7일 변경 잠금 계산용
 const MAX_PICKS=3;
@@ -180,11 +182,12 @@ const FALLBACK_CSV=`list,region,category,id,name,district,blurb,signature,order
 async function load(){
   try{ const {data}=await db.auth.getSession(); session=data.session||null; }catch(e){}
   db.auth.onAuthStateChange((_e,s)=>{ session=s; setTimeout(async ()=>{ await loadMyVotes(); render(); },0); });  // 콜백 안에서 db 호출을 기다리면 인증 잠금과 교착될 수 있음
+  const placesP=fetch("places.json").then(r=>r.ok?r.json():{}).catch(()=>({}));
   let rows;
   try{ rows=await fetchSheet(); }
   catch(e){ console.warn("[삼대집] 시트 로드 실패 → 내장 데이터 사용 (배포 시 라이브 시트):", e.message); rows=parseCSV(FALLBACK_CSV); }
   let votes={}; try{ votes=await fetchVotes(); }catch(e){ console.warn("[삼대집] 표 로드 실패:", e.message); toast("서버 연결이 불안정해요. 표 수가 정확하지 않을 수 있어요"); }
-  await loadMyVotes();
+  await loadMyVotes(); state.places=await placesP;
   const b=buildLists(rows); state.lists=b.lists; state.order=b.order; state.regions=b.regions; state.votes=votes;
   if(!state.region) state.region=b.regions[0]||null;
   if(!state.curListId) state.curListId=b.order[0]||null;
@@ -348,7 +351,7 @@ function render(){
   html+=navBar(); if(state.stamp) html+=stampOverlay();
   app.innerHTML=html;
   app.style.background=(state.screen==="list"||state.screen==="detail")?"#fff":"#f3f1ec";
-  animEnter=false;
+  animEnter=false; mountMap();
 }
 
 /* ---- 홈 ---- */
@@ -421,6 +424,44 @@ function titleBoxes(title,fontSize,boxH,minW){
   return `<div style="display:flex;flex-direction:column;gap:5px;align-items:flex-start">${parts.map(p=>`<div style="display:flex;flex-wrap:wrap;gap:5px">${p.split("").filter(ch=>ch.trim()).map(box).join("")}</div>`).join("")}</div>`;
 }
 
+/* ---- 위치·지도 (카카오맵) ---- */
+// 시트에서 같은 id의 가게가 바뀌면 옛 위치를 쓰지 않도록 이름까지 확인
+function placeOf(c){ const p=state.places[c.id]; return p&&p.s===c.name?p:null; }
+function mapUrl(c){ const p=placeOf(c); return p?"https://place.map.kakao.com/"+p.k:"https://map.kakao.com/link/search/"+encodeURIComponent((c.district+" "+c.name).trim()); }
+function routeUrl(c){ const p=placeOf(c); return p?"https://map.kakao.com/link/to/"+encodeURIComponent(p.n.replace(/,/g," "))+","+p.y+","+p.x:mapUrl(c); }
+let kakaoP=null;
+function ensureKakao(){ if(!kakaoP){ kakaoP=new Promise((res,rej)=>{ const s=document.createElement("script"); s.src="https://dapi.kakao.com/v2/maps/sdk.js?appkey="+KAKAO_JS_KEY+"&autoload=false"; s.onload=()=>{ try{ kakao.maps.load(res); }catch(e){ rej(e); } }; s.onerror=()=>rej(new Error("kakao map load fail")); document.head.appendChild(s); }); kakaoP.catch(()=>{ kakaoP=null; }); } return kakaoP; }
+function toggleMap(listId){ state.mapOpen[listId]=!state.mapOpen[listId]; render(); }
+let kmap=null; // {el,map,pins,listId,sig,info} — render()가 화면을 새로 그려도 지도는 다시 만들지 않고 옮겨 붙임
+async function mountMap(){
+  if(!document.getElementById("mapSlot")) return; const listId=state.curListId;
+  try{ await ensureKakao(); }catch(e){ console.error(e); const sl=document.getElementById("mapSlot"); if(sl) sl.textContent="지도를 불러오지 못했어요. 닫았다가 다시 열어주세요"; return; }
+  const slot=document.getElementById("mapSlot"); if(!slot||state.curListId!==listId) return;
+  const K=kakao.maps, shops=candsRanked(listId).map((c,i)=>({c,rank:i+1,p:placeOf(c)})).filter(x=>x.p);
+  if(!shops.length){ slot.textContent="아직 위치가 등록된 가게가 없어요"; return; }
+  if(!kmap||!kmap.el.contains(slot.firstChild)) slot.textContent="";
+  if(!kmap){ const el=document.createElement("div"); el.style.cssText="width:100%;height:100%"; slot.appendChild(el); kmap={el,map:new K.Map(el,{center:new K.LatLng(shops[0].p.y,shops[0].p.x),level:5}),pins:[],info:null}; }
+  else slot.appendChild(kmap.el);
+  kmap.map.relayout();
+  const sig=listId+"|"+shops.map(x=>x.c.id).join(); if(kmap.sig===sig) return;
+  kmap.pins.forEach(o=>o.setMap(null)); if(kmap.info){ kmap.info.setMap(null); kmap.info=null; }
+  const b=new K.LatLngBounds();
+  kmap.pins=shops.map(({c,rank,p})=>{ const pos=new K.LatLng(p.y,p.x); b.extend(pos);
+    const el=document.createElement("button"); el.setAttribute("aria-label",rank+"위 "+c.name); el.onclick=()=>showPin(c,rank,pos);
+    el.style.cssText="border:none;cursor:pointer;border-radius:99px;padding:0;display:block;box-shadow:0 2px 6px rgba(0,0,0,.35);"+(rank<=3?"width:34px;height:34px;background:#fff url('assets/medal/"+["gold","silver","bronze"][rank-1]+".webp') center/175% no-repeat":"width:24px;height:24px;background:#0a0a0a;color:#fff;font:800 12px/24px Pretendard,sans-serif;text-align:center");
+    if(rank>3) el.textContent=rank;
+    return new K.CustomOverlay({map:kmap.map,position:pos,content:el,yAnchor:.5,zIndex:20-rank,clickable:true}); });
+  if(kmap.listId!==listId){ if(shops.length>1) kmap.map.setBounds(b,34,34,34,34); else { kmap.map.setLevel(4); kmap.map.setCenter(b.getSouthWest()); } }
+  kmap.listId=listId; kmap.sig=sig;
+}
+function showPin(c,rank,pos){
+  if(kmap.info) kmap.info.setMap(null);
+  const d=document.createElement("div"); d.style.cssText="background:#fff;border-radius:12px;box-shadow:0 4px 14px rgba(0,0,0,.28);padding:10px 12px;margin-bottom:24px;white-space:nowrap;font:500 12px/1.4 Pretendard,sans-serif;color:#0a0a0a;text-align:left";
+  const t=document.createElement("div"); t.style.cssText="font-weight:800;font-size:14px;margin-bottom:5px"; t.textContent=rank+"위 "+c.name; d.appendChild(t);
+  [["지도 보기",mapUrl(c)],["길찾기",routeUrl(c)]].forEach(([n,u],i)=>{ const a=document.createElement("a"); a.href=u; a.target="_blank"; a.rel="noopener"; a.textContent=n; a.style.cssText="color:#f53d0c;font-weight:700;text-decoration:none;padding:4px 0;display:inline-block"+(i?";margin-left:14px":""); d.appendChild(a); });
+  kmap.info=new kakao.maps.CustomOverlay({map:kmap.map,position:pos,content:d,yAnchor:1,zIndex:50,clickable:true}); kmap.map.panTo(pos);
+}
+
 /* ---- 목록·투표 ---- */
 function viewList(){
   const L=state.lists[state.curListId]; if(!L) return viewSoon();
@@ -446,8 +487,10 @@ function viewList(){
         <div style="flex:none;font:800 13px/1 Pretendard;background:${nPick?"#fff":"rgba(255,255,255,.2)"};border-radius:99px;padding:9px 13px;color:${nPick?"#f53d0c":"#fff"}">${nPick}<span style="font-weight:600;color:${nPick?"rgba(10,10,10,.4)":"rgba(255,255,255,.6)"}">/3</span></div>
       </div>
     </div>
-    <div style="padding:18px 20px 0">
-      <div style="display:flex;flex-direction:column;gap:9px">${t3.map((s,i)=>top3Card(L.id,s,i+1,total)).join("")}</div>
+    <div style="padding:14px 20px 0">
+      <button onclick="toggleMap('${L.id}')" aria-expanded="${!!state.mapOpen[L.id]}" style="width:100%;cursor:pointer;border:1px solid rgba(10,10,10,.13);background:#fff;color:#0a0a0a;border-radius:14px;padding:13px;font:700 13px/1 Pretendard">${state.mapOpen[L.id]?"지도 닫기":"📍 지도로 한눈에 보기"}</button>
+      ${state.mapOpen[L.id]?`<div id="mapSlot" style="zoom:.83333;isolation:isolate;margin-top:10px;height:300px;border-radius:16px;overflow:hidden;background:rgba(10,10,10,.05);display:flex;align-items:center;justify-content:center;text-align:center;font:600 13px/1.5 Pretendard;color:rgba(10,10,10,.45)">지도를 불러오는 중…</div>`:""}
+      <div style="display:flex;flex-direction:column;gap:9px;margin-top:12px">${t3.map((s,i)=>top3Card(L.id,s,i+1,total)).join("")}</div>
       ${cands.length?`<div style="display:flex;align-items:baseline;justify-content:space-between;gap:10px;margin:26px 0 0">
         <div class="dp" style="font:800 18px/1 Pretendard;letter-spacing:-.03em;color:#0a0a0a">3위 밖 후보</div>
         <div style="font:500 11px/1 Pretendard;color:rgba(10,10,10,.45)">${gap}표 차로 갈렸어요</div></div>
@@ -498,6 +541,10 @@ function top3Card(listId,s,rank,total){
         </div>
       </div>
     </div>`:""}
+    <div style="padding:0 13px 10px 36px;font:500 11px/1.5 Pretendard;color:rgba(10,10,10,.5)">
+      ${placeOf(s)?`<div style="margin-bottom:2px;word-break:keep-all">${esc(placeOf(s).a)}</div>`:""}
+      <a href="${esc(mapUrl(s))}" target="_blank" rel="noopener" style="display:inline-block;padding:4px 0;font-weight:700;color:#0a0a0a;text-decoration:none">${placeOf(s)?"지도 보기":"카카오맵에서 찾기"}</a>${placeOf(s)?`<a href="${esc(routeUrl(s))}" target="_blank" rel="noopener" style="display:inline-block;padding:4px 0;margin-left:14px;font-weight:700;color:#0a0a0a;text-decoration:none">길찾기</a>`:""}
+    </div>
     <div style="padding:0 13px 12px">
       <div style="display:flex;align-items:center;gap:9px;margin-bottom:9px">
         <div style="flex:1;height:5px;background:rgba(10,10,10,.07);border-radius:99px;overflow:hidden"><div style="height:100%;background:#f53d0c;border-radius:99px;transition:width .45s cubic-bezier(.2,.8,.2,1);width:${pct}%"></div></div>
@@ -513,7 +560,7 @@ function candCard(listId,c,rank){
     <div style="flex:none;font:800 15px/1 Pretendard;color:rgba(10,10,10,.32);width:20px">${rank}</div>
     <div style="flex:1;min-width:0">
       <div style="font:700 15px/1.2 Pretendard;letter-spacing:-.02em;color:#0a0a0a;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(c.name)}</div>
-      <div style="font:500 10.5px/1.3 Pretendard;color:rgba(10,10,10,.42);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(c.district)}</div></div>
+      <div style="font:500 10.5px/1.3 Pretendard;color:rgba(10,10,10,.42);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(c.district)}${c.district?" · ":""}<a href="${esc(mapUrl(c))}" target="_blank" rel="noopener" style="font-weight:700;color:rgba(10,10,10,.7);text-decoration:none">지도 보기</a></div></div>
     <div style="flex:none;font:700 11.5px/1 Pretendard;color:rgba(10,10,10,.5)">${c.v}표</div>
     <button onclick="castVote('${listId}','${c.id}')" data-vote="${esc(c.id)}" class="vbtn${mine?" on":""}" style="flex:none;padding:9px 16px;font-size:12px;border-radius:99px">${mine?(lockLeftMs(c.id)>0?"🔒":"✓"):"투표"}</button>
   </div>`;
