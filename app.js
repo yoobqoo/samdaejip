@@ -41,7 +41,7 @@ function startStats(){
 function track(name){ try{ if(window.clarity) window.clarity("event",name); }catch(e){} }
 
 /* ===== 상태 ===== */
-const state={ screen:"home", region:null, curListId:null, lists:{}, order:[], regions:[], votes:{}, loaded:false, stamp:false, certRegion:"전체", expanded:{}, comments:{}, commentErr:{}, myLikes:{}, places:{}, mapOpen:{}, myPub:undefined, pub:null, pubHandle:null, form:null };
+const state={ screen:"home", region:null, curListId:null, lists:{}, order:[], regions:[], votes:{}, loaded:false, stamp:false, certRegion:"전체", expanded:{}, comments:{}, commentErr:{}, myLikes:{}, places:{}, mapOpen:{}, shots:{}, myPub:undefined, pub:null, pubHandle:null, form:null };
 let myVotes={}; // { listId: [candId,...] } — 카테고리당 최대 3곳, 로그인 시 서버(user_votes)에서 로드
 let myLockAt={}; // { candId: 투표시각(ms) } — 7일 변경 잠금 계산용
 const MAX_PICKS=3;
@@ -86,7 +86,7 @@ function buildLists(rows){
   rows.forEach(r=>{ if(!r.list||!r.id) return;
     if(!lists[r.list]){ lists[r.list]={id:r.list,region:r.region||"",category:r.category||"",title:r.list||((r.region||"")+" "+(r.category||"")).trim(),cands:[]}; order.push(r.list);
       if(!rseen[r.region]){ rseen[r.region]=1; regions.push(r.region); } }
-    lists[r.list].cands.push({id:r.id,name:r.name||r.id,district:r.district||"",blurb:r.blurb||"",signature:r.signature||"",order:parseInt(r.order)||999,photo:r.photo||""});
+    lists[r.list].cands.push({id:r.id,name:r.name||r.id,district:r.district||"",blurb:r.blurb||"",signature:r.signature||"",order:parseInt(r.order)||999});
   });
   Object.values(lists).forEach(L=>L.cands.sort((a,b)=>a.order-b.order));
   return {lists,order,regions};
@@ -99,6 +99,7 @@ async function load(){
   try{ const {data}=await db.auth.getSession(); session=data.session||null; }catch(e){}
   startStats();
   db.auth.onAuthStateChange((_e,s)=>{ session=s; setTimeout(async ()=>{ await Promise.all([loadMyVotes(),loadMyPub()]); if(!isTyping()) render(); },0); });  // 콜백 안에서 db 호출을 기다리면 인증 잠금과 교착될 수 있음
+  const shotsP=fetch("photos.json").then(r=>r.ok?r.json():{}).catch(()=>({}));
   const placesP=fetch("places.json").then(r=>r.ok?r.json():{}).catch(()=>({}));
   let rows;
   try{ rows=await fetchSheet(); }
@@ -106,7 +107,7 @@ async function load(){
     if(!old){ state.loadErr=true; render(); hideSplash(); return; }
     rows=parseCSV(old); }   // 마지막으로 받은 목록 사용
   let votes={}; try{ votes=await fetchVotes(); }catch(e){ console.warn("[삼대집] 표 로드 실패:", e.message); toast("서버 연결이 불안정해요. 표 수가 정확하지 않을 수 있어요"); }
-  await Promise.all([loadMyVotes(),loadMyPub()]); state.places=await placesP;
+  await Promise.all([loadMyVotes(),loadMyPub()]); state.places=await placesP; state.shots=await shotsP;
   const b=buildLists(rows); state.lists=b.lists; state.order=b.order; state.regions=b.regions; state.votes=votes;
   if(!state.region) state.region=b.regions[0]||null;
   if(!state.curListId) state.curListId=b.order[0]||null;
@@ -308,6 +309,13 @@ const isTyping=()=>state.screen==="pickedit"&&/^(INPUT|TEXTAREA)$/.test((documen
 const esc=s=>(s==null?"":String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;"));
 let animEnter=false; // 화면 '전환' 시에만 진입 애니메이션 (투표·새로고침 땐 깜빡임 방지)
 const ea=(name,dur)=>animEnter?`animation:${name} ${dur} ease both`:"";
+// 가게 사진: photos.json(add-photos.py가 생성) {가게id:{f:파일,c:출처,u:출처 링크,k:1이면 변경 금지(공공누리 3유형, r=원본 비율)}}
+const shotOf=id=>state.shots[id]||null;
+const creditOf=p=>p.c?`<${p.u?`a href="${esc(p.u)}" target="_blank" rel="noopener" onclick="event.stopPropagation()"`:"span"} style="position:absolute;left:8px;bottom:8px;max-width:70%;background:rgba(0,0,0,.55);color:#fff;border-radius:6px;padding:4px 7px;font:500 10px/1.2 Pretendard;text-decoration:none">사진 ${esc(p.c)}</${p.u?"a":"span"}>`:"";
+const shotImg=(p,alt,css)=>`<img src="${esc(p.f)}" alt="${esc(alt)}" loading="lazy" decoding="async" onerror="this.parentNode.style.display='none'" style="display:block;width:100%;height:100%;object-fit:${p.k?"contain":"cover"};${css||""}">`;
+const thumb=(id,name,size)=>{ const p=shotOf(id); return p?`<div style="flex:none;width:${size}px;height:${size}px;border-radius:12px;overflow:hidden;background:#eceae5">${shotImg(p,name)}</div>`:""; };
+// 작은 사진들의 출처 모음
+const credits=cs=>{ const m={}; cs.forEach(c=>{ const p=shotOf(c.id); if(p&&p.c) m[p.c]=p.u; }); const k=Object.keys(m); return k.length?`<div style="font:500 10.5px/1.5 Pretendard;color:rgba(10,10,10,.45);margin:8px 0">사진 ${k.map(n=>m[n]?`<a href="${esc(m[n])}" target="_blank" rel="noopener" style="color:inherit">${esc(n)}</a>`:esc(n)).join(", ")}</div>`:""; };
 function popVote(id){ requestAnimationFrame(()=>{ let b; try{ b=document.querySelector('[data-vote="'+CSS.escape(id)+'"]'); }catch(e){} if(b){ b.classList.remove("pop"); void b.offsetWidth; b.classList.add("pop"); } }); }
 function render(){
   const app=document.getElementById("app"); let html="";
@@ -469,7 +477,7 @@ function viewList(){
         <div class="dp" style="font:800 18px/1 Pretendard;letter-spacing:-.03em;color:#0a0a0a">${total?"3위 밖 후보":"다른 후보"}</div>
         <div style="font:500 11px/1 Pretendard;color:rgba(10,10,10,.45)">${total?(gap?gap+"표 차로 갈렸어요":"3위와 동점이에요"):""}</div></div>
       <div style="height:1px;background:rgba(10,10,10,.12);margin:11px 0 12px"></div>
-      <div style="display:flex;flex-direction:column;gap:7px">${cands.map((c,i)=>candCard(L.id,c,i+4)).join("")}</div>`:""}
+      <div style="display:flex;flex-direction:column;gap:7px">${cands.map((c,i)=>candCard(L.id,c,i+4)).join("")}</div>${credits(cands)}`:""}
       <div style="margin-top:22px;background:#0a0a0a;border-radius:22px;padding:18px">
         <div style="font:800 17px/1.2 Pretendard;letter-spacing:-.03em;color:#fff">후보지 추가 제안</div>
         <div style="font:500 11.5px/1.6 Pretendard;color:rgba(255,255,255,.6);margin-top:7px">여기 빠졌다 싶은 곳을 올려주세요. 다른 이용자 <b style="color:#f53d0c">100명의 동의</b>를 받으면 후보로 정식 등록됩니다.</div>
@@ -487,8 +495,10 @@ function top3Card(listId,s,rank,total){
   const ico=exp
     ?`<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#0a0a0a" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3v3a2 2 0 0 1-2 2H3M21 8h-3a2 2 0 0 1-2-2V3M3 16h3a2 2 0 0 1 2 2v3M16 21v-3a2 2 0 0 1 2-2h3"/></svg>`
     :`<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#0a0a0a" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3"/></svg>`;
+  const shot=shotOf(s.id);
   return `<div style="position:relative;background:#fff;border-radius:18px;border:1px solid ${mine?"#f53d0c":"rgba(10,10,10,.13)"}${mine?";box-shadow:0 0 0 1px #f53d0c":""}">
-    <button onclick="toggleExpand('${s.id}')" style="position:absolute;top:11px;right:11px;z-index:2;width:24px;height:24px;border-radius:8px;border:none;cursor:pointer;background:rgba(10,10,10,.06);display:flex;align-items:center;justify-content:center" aria-label="상세 확장">${ico}</button>
+    ${shot?`<div onclick="toggleExpand('${s.id}')" style="position:relative;cursor:pointer;aspect-ratio:${shot.k&&shot.r?shot.r:"4/3"};border-radius:17px 17px 0 0;overflow:hidden;background:#eceae5">${shotImg(shot,s.name+" 사진")}${creditOf(shot)}</div>`:""}
+    <button onclick="toggleExpand('${s.id}')" style="position:absolute;top:11px;right:11px;z-index:2;width:${shot?"32px;height:32px":"24px;height:24px"};border-radius:${shot?10:8}px;border:none;cursor:pointer;background:${shot?"rgba(255,255,255,.92)":"rgba(10,10,10,.06)"};display:flex;align-items:center;justify-content:center" aria-label="상세 확장">${ico}</button>
     <div style="display:flex;align-items:flex-start;gap:6px;padding:13px 40px 8px 13px">
       <div style="flex:none;width:17px;height:17px;margin-top:3px;background:url('assets/medal/${['gold','silver','bronze'][rank-1]||'bronze'}.webp') center/175% auto no-repeat" role="img" aria-label="${rank}위"></div>
       <div style="flex:1;min-width:0">
@@ -500,10 +510,7 @@ function top3Card(listId,s,rank,total){
       </div>
     </div>
     ${exp?`<div style="padding:0 13px 12px">
-      <div style="border-radius:14px;overflow:hidden;background:${s.photo?`url('${esc(s.photo)}') center/cover`:"rgba(10,10,10,.05)"};aspect-ratio:16/10;display:flex;align-items:center;justify-content:center">
-        ${s.photo?"":`<div style="font:600 11.5px/1.6 Pretendard;color:rgba(10,10,10,.32);text-align:center">가게·음식 사진<br>(추가 예정)</div>`}
-      </div>
-      <div style="margin-top:14px">
+      <div style="margin-top:4px">
         <div style="font:800 12px/1 Pretendard;letter-spacing:.02em;color:rgba(10,10,10,.5);margin-bottom:9px">한줄평 <span style="color:#f53d0c">${(state.comments[s.id]||[]).length}</span></div>
         ${s.blurb?`<div style="display:flex;gap:8px;align-items:flex-start;background:rgba(245,61,12,.07);border-radius:12px;padding:10px 12px;margin-bottom:6px">
           <div style="flex:none;font:800 9px/1.3 Pretendard;color:#fff;background:#f53d0c;border-radius:5px;padding:3px 6px">에디터</div>
@@ -531,10 +538,11 @@ function top3Card(listId,s,rank,total){
 function candCard(listId,c,rank){
   const mine=picksOf(listId).includes(c.id);
   return `<div style="display:flex;align-items:center;gap:11px;background:#fff;border-radius:14px;padding:10px 11px 10px 14px;border:1px solid ${mine?"#f53d0c":"rgba(10,10,10,.1)"}">
-    <div style="flex:none;font:800 15px/1 Pretendard;color:rgba(10,10,10,.32);width:20px">${rank}</div>
+    <div style="flex:none;font:800 15px/1 Pretendard;color:rgba(10,10,10,.32);width:${shotOf(c.id)?12:20}px">${rank}</div>
+    ${thumb(c.id,c.name+" 사진",58)}
     <div style="flex:1;min-width:0">
-      <div style="font:700 15px/1.2 Pretendard;letter-spacing:-.02em;color:#0a0a0a;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(c.name)}</div>
-      <div style="font:500 10.5px/1.3 Pretendard;color:rgba(10,10,10,.42);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(c.district)}${c.district?" · ":""}<a href="${esc(mapUrl(c))}" target="_blank" rel="noopener" style="font-weight:700;color:rgba(10,10,10,.7);text-decoration:none">지도 보기</a></div></div>
+      <div style="font:700 15px/1.25 Pretendard;letter-spacing:-.02em;color:#0a0a0a;word-break:break-word">${esc(c.name)}</div>
+      <div style="font:500 10.5px/1.45 Pretendard;color:rgba(10,10,10,.42);margin-top:2px;word-break:keep-all">${esc(c.district)}${c.district?" · ":""}<a href="${esc(mapUrl(c))}" target="_blank" rel="noopener" style="display:inline-block;white-space:nowrap;font-weight:700;color:rgba(10,10,10,.7);text-decoration:none">지도 보기</a></div></div>
     <div style="flex:none;font:700 11.5px/1 Pretendard;color:rgba(10,10,10,.5)">${c.v}표</div>
     <button onclick="castVote('${listId}','${c.id}')" data-vote="${esc(c.id)}" class="vbtn${mine?" on":""}" style="flex:none;padding:9px 16px;font-size:12px;border-radius:99px">${mine?(lockLeftMs(c.id)>0?"🔒":"✓"):"투표"}</button>
   </div>`;
@@ -912,7 +920,7 @@ function pickCard(k,mine){
   const L=state.lists[k.list_id], cs=k.cands.map(id=>candOf(L.id,id)).filter(Boolean);
   return `<div style="background:#fff;border-radius:20px;padding:18px 18px 16px">
     <div style="display:flex;align-items:center;justify-content:space-between;gap:10px"><div style="font:800 17px/1.3 Pretendard;letter-spacing:-.03em">${esc(L.title)}</div><div style="flex:none;width:46px;height:46px;background:${badgeBg(L.region,L.category,0.92)}"></div></div>
-    <div style="margin-top:8px">${cs.map(c=>`<div style="display:flex;align-items:baseline;justify-content:space-between;gap:10px;padding:11px 0;border-top:1px solid rgba(10,10,10,.08)"><div style="min-width:0"><span style="font:700 15.5px/1.35 Pretendard">${esc(c.name)}</span> <span style="font:500 11px/1.3 Pretendard;color:rgba(10,10,10,.45)">${esc(c.district)}</span></div><a href="${esc(mapUrl(c))}" target="_blank" rel="noopener" style="flex:none;font:700 11.5px/1 Pretendard;color:rgba(10,10,10,.6);text-decoration:none;padding:4px 0">지도 보기</a></div>`).join("")}</div>
+    <div style="margin-top:8px">${cs.map(c=>`<div style="display:flex;align-items:${shotOf(c.id)?"center":"baseline"};justify-content:space-between;gap:10px;padding:11px 0;border-top:1px solid rgba(10,10,10,.08)">${thumb(c.id,c.name+" 사진",54)}<div style="flex:1;min-width:0"><span style="font:700 15.5px/1.35 Pretendard">${esc(c.name)}</span> <span style="display:inline-block;white-space:nowrap;font:500 11px/1.3 Pretendard;color:rgba(10,10,10,.45)">${esc(c.district)}</span></div><a href="${esc(mapUrl(c))}" target="_blank" rel="noopener" style="flex:none;font:700 11.5px/1 Pretendard;color:rgba(10,10,10,.6);text-decoration:none;padding:4px 0">지도 보기</a></div>`).join("")}</div>${credits(cs)}
     ${k.reason?`<div style="background:rgba(245,61,12,.07);border-radius:12px;padding:12px 14px;font:600 13px/1.55 Pretendard;color:#0a0a0a;word-break:break-word">“${esc(k.reason)}”</div>`:""}
     ${mine?`<button onclick="sharePick('${esc(L.id)}')" class="vbtn" style="width:100%;margin-top:14px;padding:13px;font-size:13.5px">픽 이미지 공유하기</button>`
       :`<button onclick="openList('${esc(L.id)}')" class="vbtn" style="width:100%;margin-top:14px;padding:13px;font-size:13.5px">나라면? 직접 투표하기</button>`}
@@ -944,7 +952,7 @@ async function pickImage(listId,who,reason,link){
   const L=state.lists[listId], cs=picksOf(listId).map(id=>candOf(listId,id)).filter(Boolean);
   const all=L.title+who+reason+cs.map(c=>c.name+c.district).join("")+link+"당신의 3곳은? 직접 투표하기";
   await Promise.race([Promise.all(["500","700","800"].map(w=>document.fonts.load(w+" 60px Pretendard",all))),new Promise(r=>setTimeout(r,4000))]).catch(()=>{});
-  const badge=await loadImg(badgeFor(L.region,L.category));
+  const badge=await loadImg(badgeFor(L.region,L.category)), shots=await Promise.all(cs.map(c=>{ const p=shotOf(c.id); return p&&!p.k?loadImg(p.f):null; }));
   const cv=document.createElement("canvas"); cv.width=1080; cv.height=1350; const x=cv.getContext("2d");
   const font=(w,z)=>x.font=w+" "+z+"px Pretendard, 'Malgun Gothic', sans-serif"; const fit=(w,z,t,max)=>{ do font(w,z); while(x.measureText(t).width>max&&(z-=2)>24); };
   x.fillStyle="#f53d0c"; x.fillRect(0,0,1080,1350); x.textBaseline="alphabetic";
@@ -954,8 +962,11 @@ async function pickImage(listId,who,reason,link){
   const rl=reason?(font("600",38),wrapText(x,"“"+reason+"”",820,2)):[]; const top=370, bottom=1170, rh=rl.length?rl.length*54+66:0, row=(bottom-top-rh-50)/3;
   x.fillStyle="#fff"; x.beginPath(); x.roundRect(60,top,960,bottom-top,44); x.fill();
   cs.forEach((c,i)=>{ const y=top+25+row*i; if(i){ x.fillStyle="rgba(10,10,10,.1)"; x.fillRect(110,y,860,2); }
-    const mid=y+row/2; x.fillStyle="#0a0a0a"; fit("800",74,c.name,850); x.fillText(c.name,110,c.district?mid+8:mid+26); if(c.district){ x.fillStyle="rgba(10,10,10,.5)"; font("500",36); x.fillText(c.district,112,mid+62); } });
+    const mid=y+row/2, im=shots[i], sz=Math.min(row-36,196);
+    if(im){ const m=Math.min(im.width,im.height); x.save(); x.beginPath(); x.roundRect(970-sz,mid-sz/2,sz,sz,24); x.clip(); x.drawImage(im,(im.width-m)/2,(im.height-m)/2,m,m,970-sz,mid-sz/2,sz,sz); x.restore(); }
+    x.fillStyle="#0a0a0a"; fit("800",74,c.name,im?830-sz:850); x.fillText(c.name,110,c.district?mid+8:mid+26); if(c.district){ x.fillStyle="rgba(10,10,10,.5)"; font("500",36); x.fillText(c.district,112,mid+62); } });
   if(rl.length){ const y=bottom-25-rh; x.fillStyle="#fff1ec"; x.beginPath(); x.roundRect(100,y,880,rh,26); x.fill(); x.fillStyle="#d63400"; font("600",38); rl.forEach((t,i)=>x.fillText(t,130,y+33+40+i*54)); }
+  const cr=[...new Set(cs.map((c,i)=>shots[i]&&shotOf(c.id).c).filter(Boolean))].join(", "); if(cr){ x.fillStyle="rgba(255,255,255,.8)"; fit("500",24,"사진 "+cr,900); x.fillText("사진 "+cr,80,1318); }
   x.fillStyle="#fff"; font("800",44); x.fillText("당신의 3곳은?",80,1268); x.textAlign="right"; fit("700",40,link,520); x.fillText(link,1000,1267);
   return await new Promise(r=>cv.toBlob(r,"image/png"));
 }
