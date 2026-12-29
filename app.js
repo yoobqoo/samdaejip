@@ -41,7 +41,7 @@ function startStats(){
 function track(name){ try{ if(window.clarity) window.clarity("event",name); }catch(e){} }
 
 /* ===== 상태 ===== */
-const state={ screen:"home", region:null, curListId:null, lists:{}, order:[], regions:[], votes:{}, loaded:false, stamp:false, certRegion:"전체", expanded:{}, comments:{}, commentErr:{}, myLikes:{}, places:{}, mapOpen:{}, shots:{}, myPub:undefined, pub:null, pubHandle:null, form:null };
+const state={ screen:"home", region:null, curListId:null, lists:{}, order:[], regions:[], votes:{}, loaded:false, stamp:false, certRegion:"전체", expanded:{}, comments:{}, commentErr:{}, myLikes:{}, places:{}, mapOpen:{}, shots:{}, userShots:{}, photoHome:{admin:false,todo:0,photos:[]}, offer:null, review:null, myPub:undefined, pub:null, pubHandle:null, form:null };
 let myVotes={}; // { listId: [candId,...] } — 카테고리당 최대 3곳, 로그인 시 서버(user_votes)에서 로드
 let myLockAt={}; // { candId: 투표시각(ms) } — 7일 변경 잠금 계산용
 const MAX_PICKS=3;
@@ -98,7 +98,8 @@ async function fetchVotes(){ const {data,error}=await db.from("vote_counts").sel
 async function load(){
   try{ const {data}=await db.auth.getSession(); session=data.session||null; }catch(e){}
   startStats();
-  db.auth.onAuthStateChange((_e,s)=>{ session=s; setTimeout(async ()=>{ await Promise.all([loadMyVotes(),loadMyPub()]); if(!isTyping()) render(); },0); });  // 콜백 안에서 db 호출을 기다리면 인증 잠금과 교착될 수 있음
+  db.auth.onAuthStateChange((_e,s)=>{ session=s; setTimeout(async ()=>{ await Promise.all([loadMyVotes(),loadMyPub(),loadPhotoHome()]); if(!isTyping()) render(); },0); });  // 콜백 안에서 db 호출을 기다리면 인증 잠금과 교착될 수 있음
+  const userP=loadUserShots();
   const shotsP=fetch("photos.json").then(r=>r.ok?r.json():{}).catch(()=>({}));
   const placesP=fetch("places.json").then(r=>r.ok?r.json():{}).catch(()=>({}));
   let rows;
@@ -107,7 +108,7 @@ async function load(){
     if(!old){ state.loadErr=true; render(); hideSplash(); return; }
     rows=parseCSV(old); }   // 마지막으로 받은 목록 사용
   let votes={}; try{ votes=await fetchVotes(); }catch(e){ console.warn("[삼대집] 표 로드 실패:", e.message); toast("서버 연결이 불안정해요. 표 수가 정확하지 않을 수 있어요"); }
-  await Promise.all([loadMyVotes(),loadMyPub()]); state.places=await placesP; state.shots=await shotsP;
+  await Promise.all([loadMyVotes(),loadMyPub(),loadPhotoHome()]); state.userShots=await userP; state.places=await placesP; state.shots=await shotsP;
   const b=buildLists(rows); state.lists=b.lists; state.order=b.order; state.regions=b.regions; state.votes=votes;
   if(!state.region) state.region=b.regions[0]||null;
   if(!state.curListId) state.curListId=b.order[0]||null;
@@ -201,6 +202,8 @@ picker.addEventListener("change", async (e)=>{
     const cv=document.createElement("canvas"); cv.width=w; cv.height=h; cv.getContext("2d").drawImage(img,0,0,w,h);
     const url=cv.toDataURL("image/jpeg",0.72);
     const p=photos(); p[pickTarget]={photo:url,date:dateStr,src:ex?"exif":"file"}; setPhotos(p); saveDone();
+    if(session&&!sentPhoto(pickTarget)){ const k=Math.min(1,1080/Math.max(img.width,img.height)), big=document.createElement("canvas"), id=pickTarget; big.width=Math.round(img.width*k); big.height=Math.round(img.height*k); big.getContext("2d").drawImage(img,0,0,big.width,big.height); offerBlob=null; big.toBlob(b=>{ if(b) offerBlob={id,blob:b}; },"image/jpeg",0.84);
+      state.offer={id,name:(state.myPub&&state.myPub.nickname)||"",ok:false,err:""}; }   // 다시 그리면서 사진의 위치 정보(EXIF)는 빠짐
     pickTarget=null; if(navigator.vibrate)navigator.vibrate(40);
     if(!wasComplete && allCertified(state.curListId)){ state.stamp=true; if(navigator.vibrate)navigator.vibrate([0,55,60,130]); }
     toast((ex?"📷 촬영일 ":"🗓 ")+dateStr+" 방문으로 인증됐어요"); render();
@@ -244,7 +247,7 @@ function routeFromUrl(){
   if(at&&state.screen==="home"){ state.screen="pick"; state.pubHandle=at[1].toLowerCase(); loadPub(state.pubHandle); }
   history.replaceState(hist(),""); syncTitle();
 }
-window.addEventListener("popstate",e=>{ if(!e.state||!state.loaded) return; state.screen=e.state.screen; state.curListId=e.state.listId; state.stamp=false;
+window.addEventListener("popstate",e=>{ if(!e.state||!state.loaded) return; state.screen=e.state.screen; state.curListId=e.state.listId; state.stamp=false; state.offer=null; if(state.screen==="review"&&!state.review) openReview();
   if(state.screen==="pick"&&(state.pubHandle!==e.state.handle||!state.pub)){ state.pubHandle=e.state.handle; loadPub(state.pubHandle); }
   syncTitle(); animEnter=true; window.scrollTo(0,0); render(); });
 async function shareList(listId){
@@ -305,14 +308,14 @@ function openList(listId){ state.curListId=listId; go("list"); }
 function openDetail(listId){ state.curListId=listId; go("detail"); try{ ensureH2C().catch(()=>{}); }catch(e){} }
 
 /* ===== 렌더 ===== */
-const isTyping=()=>state.screen==="pickedit"&&/^(INPUT|TEXTAREA)$/.test((document.activeElement||{}).tagName||"");   // 입력 중에 다시 그리면 키보드가 닫힘
+const isTyping=()=>(state.screen==="pickedit"||state.offer)&&/^(INPUT|TEXTAREA)$/.test((document.activeElement||{}).tagName||"");   // 입력 중에 다시 그리면 키보드가 닫힘
 const esc=s=>(s==null?"":String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;"));
 let animEnter=false; // 화면 '전환' 시에만 진입 애니메이션 (투표·새로고침 땐 깜빡임 방지)
 const ea=(name,dur)=>animEnter?`animation:${name} ${dur} ease both`:"";
 // 가게 사진: photos.json(add-photos.py가 생성) {가게id:{f:파일,c:출처,u:출처 링크,k:1이면 변경 금지(공공누리 3유형, r=원본 비율)}}
-const shotOf=id=>state.shots[id]||null;
-const creditOf=p=>p.c?`<${p.u?`a href="${esc(p.u)}" target="_blank" rel="noopener" onclick="event.stopPropagation()"`:"span"} style="position:absolute;left:8px;bottom:8px;max-width:70%;background:rgba(0,0,0,.55);color:#fff;border-radius:6px;padding:4px 7px;font:500 10px/1.2 Pretendard;text-decoration:none">사진 ${esc(p.c)}</${p.u?"a":"span"}>`:"";
-const shotImg=(p,alt,css)=>`<img src="${esc(p.f)}" alt="${esc(alt)}" loading="lazy" decoding="async" onerror="this.parentNode.style.display='none'" style="display:block;width:100%;height:100%;object-fit:${p.k?"contain":"cover"};${css||""}">`;
+const shotOf=id=>{ const u=state.userShots[id]; return u?{f:PHOTO_URL(u.id),c:u.nick,i:u.id}:state.shots[id]||null; };   // 승인된 이용자 사진이 우선
+const creditOf=p=>p.i?`<span style="position:absolute;left:8px;bottom:8px;max-width:80%;background:rgba(0,0,0,.55);color:#fff;border-radius:6px;padding:4px 7px;font:500 10px/1.2 Pretendard">사진 ${esc(p.c)}<button onclick="event.stopPropagation();reportPhoto('${p.i}')" style="border:none;background:none;color:rgba(255,255,255,.75);font:500 10px/1.2 Pretendard;cursor:pointer;padding:4px 2px 4px 9px;margin:-4px 0">신고</button></span>`:p.c?`<${p.u?`a href="${esc(p.u)}" target="_blank" rel="noopener" onclick="event.stopPropagation()"`:"span"} style="position:absolute;left:8px;bottom:8px;max-width:70%;background:rgba(0,0,0,.55);color:#fff;border-radius:6px;padding:4px 7px;font:500 10px/1.2 Pretendard;text-decoration:none">사진 ${esc(p.c)}</${p.u?"a":"span"}>`:"";
+const shotImg=(p,alt,css)=>`<img src="${esc(p.f)}" alt="${esc(alt)}" loading="lazy" decoding="async"${p.i?' crossorigin="anonymous"':""} onerror="this.parentNode.style.display='none'" style="display:block;width:100%;height:100%;object-fit:${p.k?"contain":"cover"};${css||""}">`;
 const thumb=(id,name,size)=>{ const p=shotOf(id); return p?`<div style="flex:none;width:${size}px;height:${size}px;border-radius:12px;overflow:hidden;background:#eceae5">${shotImg(p,name)}</div>`:""; };
 // 작은 사진들의 출처 모음
 const credits=cs=>{ const m={}; cs.forEach(c=>{ const p=shotOf(c.id); if(p&&p.c) m[p.c]=p.u; }); const k=Object.keys(m); return k.length?`<div style="font:500 10.5px/1.5 Pretendard;color:rgba(10,10,10,.45);margin:8px 0">사진 ${k.map(n=>m[n]?`<a href="${esc(m[n])}" target="_blank" rel="noopener" style="color:inherit">${esc(n)}</a>`:esc(n)).join(", ")}</div>`:""; };
@@ -328,8 +331,9 @@ function render(){
   else if(state.screen==="me") html=viewMe();
   else if(state.screen==="pick") html=viewPick();
   else if(state.screen==="pickedit") html=viewPickEdit();
+  else if(state.screen==="review") html=viewReview();
   else html=viewSoon();
-  html+=navBar(); if(state.stamp) html+=stampOverlay();
+  html+=navBar(); if(state.stamp) html+=stampOverlay(); else if(state.offer) html+=offerSheet();
   app.innerHTML=html;
   app.style.background=(state.screen==="list"||state.screen==="detail")?"#fff":"#f3f1ec";
   animEnter=false; mountMap();
@@ -497,8 +501,8 @@ function top3Card(listId,s,rank,total){
     :`<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#0a0a0a" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3"/></svg>`;
   const shot=shotOf(s.id);
   return `<div style="position:relative;background:#fff;border-radius:18px;border:1px solid ${mine?"#f53d0c":"rgba(10,10,10,.13)"}${mine?";box-shadow:0 0 0 1px #f53d0c":""}">
-    ${shot?`<div onclick="toggleExpand('${s.id}')" style="position:relative;cursor:pointer;aspect-ratio:${shot.k&&shot.r?shot.r:"4/3"};border-radius:17px 17px 0 0;overflow:hidden;background:#eceae5">${shotImg(shot,s.name+" 사진")}${creditOf(shot)}</div>`:""}
-    <button onclick="toggleExpand('${s.id}')" style="position:absolute;top:11px;right:11px;z-index:2;width:${shot?"32px;height:32px":"24px;height:24px"};border-radius:${shot?10:8}px;border:none;cursor:pointer;background:${shot?"rgba(255,255,255,.92)":"rgba(10,10,10,.06)"};display:flex;align-items:center;justify-content:center" aria-label="상세 확장">${ico}</button>
+    ${shot?`<div onclick="toggleExpand('${s.id}')" style="position:relative;cursor:pointer;aspect-ratio:${shot.k&&shot.r?shot.r:"4/3"};border-radius:17px 17px 0 0;overflow:hidden;background:#eceae5">${shotImg(shot,s.name+" 사진")}${creditOf(shot)}</div>`:`<button onclick="addShot('${s.id}')" style="display:block;width:calc(100% - 22px);margin:11px 11px 0;padding:22px 10px;border:1.5px dashed rgba(10,10,10,.2);border-radius:13px;background:rgba(10,10,10,.025);cursor:pointer;font:700 12.5px/1.5 Pretendard;color:rgba(10,10,10,.6)">📷 첫 사진의 주인공이 되어주세요</button>`}
+    <button onclick="toggleExpand('${s.id}')" style="position:absolute;top:${shot?11:90}px;right:11px;z-index:2;width:${shot?"32px;height:32px":"24px;height:24px"};border-radius:${shot?10:8}px;border:none;cursor:pointer;background:${shot?"rgba(255,255,255,.92)":"rgba(10,10,10,.06)"};display:flex;align-items:center;justify-content:center" aria-label="상세 확장">${ico}</button>
     <div style="display:flex;align-items:flex-start;gap:6px;padding:13px 40px 8px 13px">
       <div style="flex:none;width:17px;height:17px;margin-top:3px;background:url('assets/medal/${['gold','silver','bronze'][rank-1]||'bronze'}.webp') center/175% auto no-repeat" role="img" aria-label="${rank}위"></div>
       <div style="flex:1;min-width:0">
@@ -538,8 +542,8 @@ function top3Card(listId,s,rank,total){
 function candCard(listId,c,rank){
   const mine=picksOf(listId).includes(c.id);
   return `<div style="display:flex;align-items:center;gap:11px;background:#fff;border-radius:14px;padding:10px 11px 10px 14px;border:1px solid ${mine?"#f53d0c":"rgba(10,10,10,.1)"}">
-    <div style="flex:none;font:800 15px/1 Pretendard;color:rgba(10,10,10,.32);width:${shotOf(c.id)?12:20}px">${rank}</div>
-    ${thumb(c.id,c.name+" 사진",58)}
+    <div style="flex:none;font:800 15px/1 Pretendard;color:rgba(10,10,10,.32);width:12px">${rank}</div>
+    ${thumb(c.id,c.name+" 사진",58)||`<button onclick="addShot('${c.id}')" aria-label="${esc(c.name)} 사진 올리기" style="flex:none;width:58px;height:58px;border-radius:12px;border:1.5px dashed rgba(10,10,10,.2);background:rgba(10,10,10,.025);cursor:pointer;font:700 10.5px/1.4 Pretendard;color:rgba(10,10,10,.5);padding:0">📷<br>사진</button>`}
     <div style="flex:1;min-width:0">
       <div style="font:700 15px/1.25 Pretendard;letter-spacing:-.02em;color:#0a0a0a;word-break:break-word">${esc(c.name)}</div>
       <div style="font:500 10.5px/1.45 Pretendard;color:rgba(10,10,10,.42);margin-top:2px;word-break:keep-all">${esc(c.district)}${c.district?" · ":""}<a href="${esc(mapUrl(c))}" target="_blank" rel="noopener" style="display:inline-block;white-space:nowrap;font-weight:700;color:rgba(10,10,10,.7);text-decoration:none">지도 보기</a></div></div>
@@ -615,7 +619,7 @@ function viewDetail(){
       </div>
       <div onclick="openCert('${s.id}')" style="position:relative;width:100%;padding-bottom:33%;border-radius:14px;overflow:hidden;cursor:pointer;background:${cert?`#eee url('${photoUrl(ph.photo)}') center/cover`:"rgba(10,10,10,.06)"};${cert?"animation:certGlow 1.9s ease-in-out infinite":"border:1px dashed rgba(10,10,10,.22)"}">
         ${cert
-          ?`<div style="position:absolute;left:11px;bottom:10px;background:rgba(10,10,10,.72);color:#fff;font:700 11px/1 Pretendard;padding:6px 11px;border-radius:99px">✓ ${esc(ph.date)}</div>`
+          ?`<div style="position:absolute;left:11px;bottom:10px;background:rgba(10,10,10,.72);color:#fff;font:700 11px/1 Pretendard;padding:6px 11px;border-radius:99px">✓ ${esc(ph.date)}</div>${sentPhoto(s.id)?"":`<button data-html2canvas-ignore onclick="event.stopPropagation();openOffer('${s.id}')" style="position:absolute;right:9px;bottom:8px;border:none;cursor:pointer;background:#fff;color:#0a0a0a;font:700 11px/1 Pretendard;padding:8px 11px;border-radius:99px">가게 사진으로 공개</button>`}`
           :`<div style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;gap:8px">${lockIco}<span style="font:700 12px/1 Pretendard;color:rgba(10,10,10,.45)">눌러서 인증하기</span></div>`}
       </div>
     </div>`; }).join("");
@@ -754,7 +758,7 @@ async function loginEmail(){
   catch(err){ console.error(err); toast("로그인 실패 — 이메일/비밀번호를 확인하세요"); }
 }
 function loginMock(p){ return p==="kakao"?loginKakao():p==="naver"?naverSoon():loginGuest(); }
-async function logout(){ guest=false; LS.del("sdj_guest"); try{ await db.auth.signOut(); }catch(e){} session=null; myVotes={}; myLockAt={}; state.myPub=undefined; state.form=null; toast("로그아웃됐어요"); render(); }
+async function logout(){ guest=false; LS.del("sdj_guest"); try{ await db.auth.signOut(); }catch(e){} session=null; myVotes={}; myLockAt={}; state.myPub=undefined; state.form=null; state.offer=null; state.review=null; state.photoHome={admin:false,todo:0,photos:[]}; toast("로그아웃됐어요"); render(); }
 function viewMe(){ return currentUser()? meIn(): meOut(); }
 function meOut(){
   return `<div style="${ea('b3in','.3s')};padding:14px 20px 104px">
@@ -787,7 +791,7 @@ function meIn(){
   const P={kakao:{t:"카카오",bg:"#FEE500",c:"#191600"},naver:{t:"네이버",bg:"#03C75A",c:"#fff"},guest:{t:"게스트",bg:"rgba(255,255,255,.16)",c:"#fff"}}[user.provider]||{t:"계정",bg:"rgba(255,255,255,.16)",c:"#fff"};
   const votes=Object.values(myVotes).filter(b=>b&&b.length).length, certs=certCount(), done=state.order.filter(id=>allCertified(id)).length;
   const stats=[[votes,"투표한 목록"],[certs,"인증 사진"],[done,"완주"]];
-  const rows=[["인증 방식",P.t+" 계정"],["투표 기록","서버에 저장"],["인증 사진","이 기기에만 저장"],["버전","0.1 베타"]];
+  const rows=[["인증 방식",P.t+" 계정"],["투표 기록","서버에 저장"],["인증 사진","기기에 저장 (공개 신청분 제외)"],["버전","0.1 베타"]];
   return `<div data-clarity-mask="true" style="${ea('b3in','.3s')};padding:14px 20px 104px">
     <div style="display:flex;align-items:center;gap:14px;background:#0a0a0a;border-radius:24px;padding:20px">
       <div style="flex:none;width:52px;height:52px;border-radius:99px;background:#f53d0c;color:#fff;display:flex;align-items:center;justify-content:center;font:800 22px/1 Pretendard">${esc(user.name[0])}</div>
@@ -805,6 +809,7 @@ function meIn(){
       ${rows.map(r=>`<div style="display:flex;align-items:center;gap:12px;background:#fff;border-radius:18px;padding:15px 16px"><div style="flex:1;font:600 13.5px/1.3 Pretendard;color:#0a0a0a">${r[0]}</div><div style="font:500 12px/1 Pretendard;color:rgba(10,10,10,.4)">${r[1]}</div></div>`).join("")}
     </div>
     ${session?`<button onclick="${state.myPub?`openPub('${esc(state.myPub.handle)}')`:"openPickEdit()"}" style="width:100%;margin-top:18px;cursor:pointer;border:none;background:#f53d0c;color:#fff;font:700 13px/1 Pretendard;padding:16px;border-radius:99px">${state.myPub?"내 공개 픽 페이지":"내 픽 공개 페이지 만들기"}</button>`:""}
+    ${myPhotosHtml()}
     <button onclick="logout()" style="width:100%;margin-top:18px;cursor:pointer;border:1px solid rgba(10,10,10,.14);background:transparent;color:rgba(10,10,10,.55);font:700 12.5px/1 Pretendard;padding:15px;border-radius:99px">로그아웃</button>
   </div>`;
 }
@@ -943,7 +948,7 @@ function pickDone(listId){
 }
 
 /* ---- 픽 공유 이미지 (1080×1350) ---- */
-const loadImg=src=>new Promise(r=>{ const i=new Image(); i.onload=()=>r(i); i.onerror=()=>r(null); i.src=src; });
+const loadImg=src=>new Promise(r=>{ const i=new Image(); if(/^https:/.test(src)) i.crossOrigin="anonymous"; i.onload=()=>r(i); i.onerror=()=>r(null); i.src=src; });
 function wrapText(x,t,max,lines){
   const out=[]; let cur=""; for(const ch of [...t]){ if(cur&&x.measureText(cur+ch).width>max){ const sp=cur.lastIndexOf(" "); if(ch!==" "&&sp>cur.length*0.5){ out.push(cur.slice(0,sp)); cur=cur.slice(sp+1)+ch; } else { out.push(cur); cur=ch.trim(); } } else cur+=ch; }
   if(cur) out.push(cur); if(out.length>lines){ out.length=lines; out[lines-1]=out[lines-1].replace(/.$/u,"…"); } return out;
@@ -977,6 +982,114 @@ async function sharePick(listId){
   try{ blob=await pickImage(listId,who,m?(m.picks.find(p=>p.list_id===listId)||{}).reason||"":"","samdae.zip"+(m?path:"")); }catch(e){ console.error(e); }
   if(!blob){ toast("이미지 생성에 실패했어요"); sharing=false; return; }
   await shareBlob(blob,"삼대집_"+L.title+"_픽.png",L.title+" | 삼대집",who+" "+L.title+", 당신의 3곳은? "+location.origin+path); sharing=false;
+}
+
+/* ===== 이용자 가게 사진 (서버: schema-photos.sql) ===== */
+const PHOTO_URL=id=>SUPABASE_URL+"/storage/v1/object/public/shop-photos/"+id+".jpg";
+const spotOf=id=>{ for(const l of state.order){ const c=state.lists[l].cands.find(x=>x.id===id); if(c) return {...c,list:l}; } return null; };
+const sentPhoto=id=>state.photoHome.photos.find(p=>p.spot_id===id&&p.status!=="rejected");
+function addShot(id){   // 사진이 없는 가게의 '첫 사진' 버튼: 로그인 → (이미 도장이 있으면) 공개 신청 → 없으면 사진 고르기
+  if(!session){ toast("카카오로 로그인하면 가게 사진을 올릴 수 있어요"); go("me"); return; }
+  if(sentPhoto(id)||photos()[id]) openOffer(id); else openCert(id);
+}
+let offerBlob=null;   // 방금 고른 사진의 큰 버전(1080px). 인증 기록에는 작은 버전만 저장됨
+async function loadUserShots(){ try{ const {data,error}=await db.rpc("shop_photos_public"); if(error) throw error; return data||{}; }catch(e){ console.warn("[삼대집] 이용자 사진 로드 실패:", e.message); return {}; } }
+async function loadPhotoHome(){
+  if(!session){ state.photoHome={admin:false,todo:0,photos:[]}; return; }
+  try{ const {data,error}=await db.rpc("my_photo_home"); if(error) throw error; state.photoHome=data; }catch(e){ console.warn("[삼대집] 내 사진 로드 실패:", e.message); }
+}
+function openOffer(id){
+  if(!session){ toast("카카오로 로그인하면 사진을 공개할 수 있어요"); go("me"); return; }
+  if(!photos()[id]) return; const s=sentPhoto(id); if(s){ toast(s.status==="approved"?"이미 공개 중인 사진이 있어요":"이미 검토 중인 사진이 있어요"); return; }
+  state.offer={id,name:(state.myPub&&state.myPub.nickname)||"",ok:false,err:""}; render();
+}
+function offerSheet(){
+  const o=state.offer, c=spotOf(o.id), ph=photos()[o.id]; if(!c||!ph) return "";
+  return `<div role="dialog" aria-modal="true" aria-label="가게 사진으로 공개" style="position:fixed;inset:0;z-index:130;background:rgba(0,0,0,.55);display:flex;align-items:flex-end;justify-content:center">
+    <div style="width:100%;max-width:440px;max-height:92%;overflow-y:auto;background:#fff;border-radius:24px 24px 0 0;padding:22px 20px calc(18px + env(safe-area-inset-bottom))">
+      <div style="font:800 19px/1.35 Pretendard;letter-spacing:-.03em;word-break:keep-all">이 사진을 ${esc(c.name)} 사진으로 공개할까요?</div>
+      <div style="aspect-ratio:4/3;border-radius:16px;overflow:hidden;background:#eceae5;margin-top:14px"><img src="${photoUrl(ph.photo)}" alt="" style="display:block;width:100%;height:100%;object-fit:cover"></div>
+      <div style="font:500 12px/1.6 Pretendard;color:rgba(10,10,10,.6);margin-top:12px;word-break:keep-all">확인을 거쳐 가게 소개에 이름과 함께 나와요. 공유 이미지와 삼대집 SNS에도 쓰일 수 있어요. 마이페이지에서 언제든 지울 수 있어요.</div>
+      <input id="of_name" value="${esc(o.name)}" oninput="state.offer.name=this.value" maxlength="20" placeholder="표시할 이름 (비우면 '삼대집 이용자')" aria-label="표시할 이름" style="${INPUT};margin-top:12px">
+      <label style="display:flex;align-items:flex-start;gap:9px;margin-top:13px;font:600 12.5px/1.5 Pretendard;cursor:pointer;word-break:keep-all"><input id="of_ok" type="checkbox" ${o.ok?"checked":""} onchange="state.offer.ok=this.checked" style="flex:none;width:19px;height:19px;accent-color:#f53d0c">제가 직접 찍은 사진이고, 다른 사람의 얼굴이 나오지 않아요</label>
+      ${o.err?`<div role="alert" style="font:600 12.5px/1.5 Pretendard;color:#d63400;margin-top:10px">${esc(o.err)}</div>`:""}
+      <button onclick="submitPhoto()" class="vbtn" style="width:100%;margin-top:16px;padding:15px;font-size:14px">공개 신청하기</button>
+      <button onclick="state.offer=null;offerBlob=null;render()" style="width:100%;margin-top:7px;border:none;background:none;cursor:pointer;padding:13px;font:700 13px/1 Pretendard;color:rgba(10,10,10,.6)">나만 보기</button>
+    </div></div>`;
+}
+let sendingPhoto=false;
+async function submitPhoto(){
+  const o=state.offer; if(!o||sendingPhoto) return; if(!o.ok){ o.err="직접 찍은 사진인지 확인해주세요"; render(); return; }
+  sendingPhoto=true; toast("사진 올리는 중…"); const pid=crypto.randomUUID(), path=session.user.id+"/"+pid+".jpg", box=db.storage.from("shop-pending");
+  try{
+    const blob=offerBlob&&offerBlob.id===o.id?offerBlob.blob:await (await fetch(photoUrl(photos()[o.id].photo))).blob();
+    const up=await box.upload(path,blob,{contentType:"image/jpeg"}); if(up.error) throw up.error;
+    const {data,error}=await db.rpc("submit_photo",{p_id:pid,p_spot:o.id,p_nick:o.name}); 
+    if(error||data.status!=="ok"){ await box.remove([path]); if(error) throw error; toast(data.status==="exists"?"이미 이 가게에 올린 사진이 있어요":"사진을 저장하지 못했어요"); }
+    else { track("photo_submit"); toast("고마워요! 확인 후 가게 사진으로 공개할게요"); }
+    state.offer=null; offerBlob=null; await loadPhotoHome(); render();
+  }catch(e){ console.error(e); toast("사진을 올리지 못했어요. 잠시 후 다시 시도해주세요"); }
+  finally{ sendingPhoto=false; }
+}
+async function dropPhoto(id,status,path){   // 파일을 먼저 지우고 기록을 지움
+  if(status!=="rejected"){ const pub=status==="approved"||status==="hidden"; const {error}=await db.storage.from(pub?"shop-photos":"shop-pending").remove([pub?id+".jpg":path]); if(error) throw error; }
+  const {data,error}=await db.rpc("delete_photo",{p_id:id}); if(error) throw error; if(data.status!=="ok") throw new Error(data.status);
+}
+async function deleteMyPhoto(id){
+  const p=state.photoHome.photos.find(x=>x.id===id); if(!p||!confirm("이 사진을 지울까요?\n공개 중이면 사이트에서도 바로 내려갑니다. 내 방문 인증은 그대로 남아요.")) return;
+  try{ await dropPhoto(id,p.status,session.user.id+"/"+id+".jpg"); toast("사진을 지웠어요"); }catch(e){ console.error(e); toast("지우지 못했어요. 잠시 후 다시 시도해주세요"); }
+  await loadPhotoHome(); state.userShots=await loadUserShots(); render();
+}
+async function reportPhoto(id){
+  if(!session){ toast("로그인하면 신고할 수 있어요"); go("me"); return; }
+  if(!confirm("이 사진을 신고할까요?\n다른 가게 사진, 퍼온 사진, 얼굴이 나온 사진 등을 알려주세요.")) return;
+  try{ const {error}=await db.rpc("report_photo",{p_id:id}); if(error) throw error; toast("신고했어요. 확인 후 조치할게요"); }catch(e){ console.error(e); toast("신고하지 못했어요. 잠시 후 다시 시도해주세요"); }
+}
+const PST={pending:["검토 중","#8a6d00","#fff4cc"],approved:["공개 중","#0a6b3a","#dff5e8"],hidden:["확인 중","#8a6d00","#fff4cc"],rejected:["공개되지 않음","#6b6b6b","#ececec"]};
+const chip=st=>`<span style="flex:none;font:700 10.5px/1 Pretendard;padding:6px 9px;border-radius:99px;color:${PST[st][1]};background:${PST[st][2]}">${PST[st][0]}</span>`;
+function myPhotosHtml(){
+  const h=state.photoHome; if(!session) return "";
+  return `${h.admin?`<button onclick="openReview()" style="width:100%;margin-top:8px;cursor:pointer;border:none;background:#0a0a0a;color:#fff;font:700 13px/1 Pretendard;padding:16px;border-radius:99px">사진 검수${h.todo?` <span style="color:#ff8a66">${h.todo}</span>`:""}</button>`:""}
+  ${h.photos.length?`<div style="font:700 11px/1 Pretendard;letter-spacing:.14em;color:rgba(10,10,10,.4);margin:24px 0 11px">내가 올린 가게 사진</div>
+    <div style="display:flex;flex-direction:column;gap:7px">${h.photos.map(p=>`<div style="display:flex;align-items:center;gap:10px;background:#fff;border-radius:18px;padding:12px 10px 12px 16px"><div style="flex:1;min-width:0;font:600 13.5px/1.35 Pretendard">${esc((spotOf(p.spot_id)||{name:"삭제된 가게"}).name)}</div>${chip(p.status)}<button onclick="deleteMyPhoto('${p.id}')" style="flex:none;border:none;background:none;cursor:pointer;padding:9px 6px;font:700 12px/1 Pretendard;color:rgba(10,10,10,.5)">삭제</button></div>`).join("")}</div>`:""}`;
+}
+
+/* ---- 관리자: 사진 검수 ---- */
+async function openReview(){ state.review=null; go("review"); await loadReview(); }
+async function loadReview(){
+  try{ const {data,error}=await db.rpc("admin_photos"); if(error) throw error;
+    await Promise.all(data.map(async p=>{ if(p.status!=="pending"){ p.url=PHOTO_URL(p.id); return; } const r=await db.storage.from("shop-pending").download(p.path); if(r.data){ p.blob=r.data; p.url=URL.createObjectURL(r.data); } }));
+    state.review=data; }
+  catch(e){ console.error(e); state.review="error"; }
+  await loadPhotoHome(); if(state.screen==="review") render();
+}
+let reviewing=false;
+async function review(id,ok){
+  const p=Array.isArray(state.review)&&state.review.find(x=>x.id===id); if(!p||reviewing) return; if(!ok&&!confirm(p.status==="pending"?"이 사진을 반려할까요?":"이 사진을 사이트에서 내릴까요?")) return;
+  reviewing=true; toast("처리하는 중…"); const pub=db.storage.from("shop-photos"), pen=db.storage.from("shop-pending");
+  try{
+    if(ok&&p.status==="pending"){ if(!p.blob) throw new Error("no blob"); const r=await pub.upload(id+".jpg",p.blob,{contentType:"image/jpeg",upsert:true}); if(r.error) throw r.error; }
+    const {data,error}=await db.rpc("review_photo",{p_id:id,p_ok:ok}); if(error) throw error; if(data.status!=="ok") throw new Error(data.status);
+    if(p.status==="pending") await pen.remove([p.path]); else if(!ok) await pub.remove([id+".jpg"]);
+    toast(ok?"공개했어요":p.status==="pending"?"반려했어요":"내렸어요");
+  }catch(e){ console.error(e); toast("처리하지 못했어요. 다시 시도해주세요"); }
+  reviewing=false; state.userShots=await loadUserShots(); await loadReview();
+}
+function viewReview(){
+  const r=state.review, head=`${BACK("go('me')")}<div style="font:800 24px/1.3 Pretendard;letter-spacing:-.04em;margin:16px 0 4px">사진 검수</div>`;
+  const msg=t=>`<div style="background:#fff;border-radius:18px;padding:26px 18px;text-align:center;font:500 13px/1.6 Pretendard;color:rgba(10,10,10,.5);margin-top:14px">${t}</div>`;
+  if(!state.photoHome.admin) return `<div style="padding:14px 20px 110px">${head}${msg("관리자만 볼 수 있어요")}</div>`;
+  if(!Array.isArray(r)) return `<div style="padding:14px 20px 110px">${head}${msg(r==="error"?`불러오지 못했어요 <button onclick="loadReview()" style="border:none;background:none;color:#f53d0c;font:700 13px/1 Pretendard;cursor:pointer">다시 시도</button>`:"불러오는 중…")}</div>`;
+  const card=p=>{ const c=spotOf(p.spot_id), now=shotOf(p.spot_id), B="flex:1;border:none;cursor:pointer;border-radius:99px;padding:14px 6px;font:700 13px/1 Pretendard;"; return `<div style="background:#fff;border-radius:20px;padding:14px;margin-top:12px">
+    <div style="display:flex;align-items:center;gap:8px"><div style="flex:1;min-width:0"><div style="font:800 16px/1.3 Pretendard">${esc(c?c.name:p.spot_id)}</div><div style="font:500 11.5px/1.4 Pretendard;color:rgba(10,10,10,.5)">${esc(c?c.list:"")} · ${esc(p.nick)}</div></div>${p.reports?`<span style="font:700 11px/1 Pretendard;color:#d63400">신고 ${p.reports}</span>`:""}${chip(p.status)}</div>
+    ${p.url?`<img src="${p.url}" alt="올린 사진" style="display:block;width:100%;border-radius:14px;margin-top:11px;background:#eceae5">`:`<div style="padding:30px;text-align:center;font:500 12px/1.5 Pretendard;color:rgba(10,10,10,.5)">사진 파일을 불러오지 못했어요</div>`}
+    ${p.status!=="approved"&&now?`<div style="display:flex;align-items:center;gap:10px;margin-top:10px;font:500 11.5px/1.5 Pretendard;color:rgba(10,10,10,.55)">${thumb(p.spot_id,"지금 사진",54)}지금 사진. 공개하면 새 사진으로 바뀌어요</div>`:""}
+    <div style="display:flex;gap:7px;margin-top:12px">${p.status==="approved"?`<button onclick="review('${p.id}',false)" style="${B}background:rgba(10,10,10,.07);color:#0a0a0a">내리기</button>`:`<button onclick="review('${p.id}',false)" style="${B}background:rgba(10,10,10,.07);color:#0a0a0a">${p.status==="pending"?"반려":"내리기"}</button><button onclick="review('${p.id}',true)" style="${B}background:#f53d0c;color:#fff">${p.status==="pending"?"공개":"다시 공개"}</button>`}</div></div>`; };
+  const todo=r.filter(p=>p.status!=="approved"), done=r.filter(p=>p.status==="approved");
+  return `<div data-clarity-mask="true" style="${ea('b3in','.3s')};padding:14px 20px 110px">${head}
+    <div style="font:500 12.5px/1.6 Pretendard;color:rgba(10,10,10,.55);word-break:keep-all">그 가게 음식이나 매장이 맞는지, 얼굴이나 퍼온 흔적(다른 이름의 로고)이 없는지 봐주세요.</div>
+    ${todo.length?todo.map(card).join(""):msg("검토할 사진이 없어요")}
+    ${done.length?`<div style="font:800 16px/1.3 Pretendard;margin:26px 0 0">공개 중 ${done.length}</div>${done.map(card).join("")}`:""}</div>`;
 }
 
 /* ---- 하단 메뉴 ---- */
